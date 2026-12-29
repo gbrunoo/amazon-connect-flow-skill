@@ -1,0 +1,28 @@
+{
+  "Head": {
+    "Title": "Example Bank - Customer Guide",
+    "Configuration": {"Layout": {"Columns": ["12"]}},
+    "Integrations": []
+  },
+  "Body": [
+    {"Type": "Container", "_id": "Container_main", "Props": {"HideBorder": true, "header": " "},
+     "Content": [
+       {"Type": "Alert", "_id": "Notice",
+        "Props": {"dismissible": false, "type": "info", "level": "page", "heading": "Example Bank"},
+        "Content": ["$.Notice.Content"]},
+       {"Type": "AttributeBar", "_id": "CustomerBar",
+        "Props": {"Attributes": [
+          {"Label": "Customer", "Value": "$.CustomerBar.Attributes[0].Value"},
+          {"Label": "Channel", "Value": "$.CustomerBar.Attributes[1].Value"},
+          {"Label": "Card status", "Value": "$.CustomerBar.Attributes[2].Value"}
+        ]},
+        "Content": []},
+       {"_id": "Actions", "Type": "ButtonGroup",
+        "Props": {"Items": [
+          {"Variant": "primary", "IconAlign": "left", "Disabled": false, "Action": "FreezeCard", "Label": "Freeze card", "IconName": "lock-private"},
+          {"Variant": "normal", "IconAlign": "left", "Disabled": false, "Action": "Refresh", "Label": "Refresh", "IconName": "status-in-progress"}
+        ], "ButtonsOrientation": "horizontal", "SpaceBetweenButtons": "s"},
+        "Content": []}
+     ]}
+  ]
+}

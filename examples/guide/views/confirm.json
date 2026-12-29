@@ -1,0 +1,31 @@
+{
+  "Head": {
+    "Title": "Example Bank - Guide Confirm",
+    "Configuration": {"Layout": {"Columns": ["12"]}},
+    "Integrations": []
+  },
+  "Body": [
+    {"_id": "Form_1", "Type": "Form", "Props": {},
+     "Content": [
+       {"_id": "Container_1", "Type": "Container", "Props": {"HideBorder": false},
+        "Content": [
+          {"_id": "ConfirmTitle", "Type": "TextBox",
+           "Props": {"Variant": "div", "TextAlign": "left", "FontWeight": "bold", "FontSize": "heading-m"},
+           "Content": ["$.ConfirmTitle.Content"]},
+          {"_id": "ConfirmText", "Type": "TextBox",
+           "Props": {"Variant": "div", "TextAlign": "left", "FontWeight": "normal", "FontSize": "body-m"},
+           "Content": ["$.ConfirmText.Content"]},
+          {"Type": "TextArea", "_id": "Reason",
+           "Props": {"Label": "Reason (optional)", "HelperText": "Saved with the action in the customer's history",
+                     "Required": "false", "MaxLength": "500", "Name": "reason"},
+           "Content": []}
+        ]},
+       {"_id": "ButtonGroup_1", "Type": "ButtonGroup",
+        "Props": {"Items": [
+          {"Variant": "normal", "IconAlign": "left", "Disabled": false, "Action": "Cancel", "Label": "Cancel", "IconName": "close"},
+          {"Variant": "primary", "IconAlign": "left", "Disabled": false, "Action": "Confirm", "Label": "Confirm", "FormAction": "submit", "IconName": "status-positive"}
+        ], "ButtonsOrientation": "horizontal", "SpaceBetweenButtons": "s"},
+        "Content": []}
+     ]}
+  ]
+}
