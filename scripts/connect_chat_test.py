@@ -31,139 +31,187 @@ import time
 
 import boto3
 import websocket
+from botocore.exceptions import BotoCoreError, ClientError
 
 EVENT_PREFIX = 'application/vnd.amazonaws.connect.event.'
 ZERO_WIDTH = '[\u200b-\u200d\u2060\ufeff]'
+AWS_ERRORS = (ClientError, BotoCoreError)
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    p.add_argument('--instance', required=True, help='Connect instance ID')
-    p.add_argument('--region', default=None, help='AWS Region (default: your AWS config)')
-    p.add_argument('--flow', required=True, help='Contact flow ID')
-    p.add_argument('--say', action='append', default=[],
-                   help='Customer turn, in order (repeatable). "@code:<key>" reads a code from --code-table')
-    p.add_argument('--attr', action='append', default=[], help='Contact attribute key=value to start with')
-    p.add_argument('--first-wait', type=float, default=25, help='Seconds to wait for the greeting')
-    p.add_argument('--turn-wait', type=float, default=40, help='Max seconds to wait per reply')
-    p.add_argument('--settle', type=float, default=4, help='Quiet seconds that end a reply')
-    p.add_argument('--expect-reply', action='append', default=[], help='Substring expected in some reply')
-    p.add_argument('--forbid-reply', action='append', default=[], help='Substring that must not appear')
-    p.add_argument('--expect-attr', action='append', default=[], help='key=value on contact or segment attributes')
-    p.add_argument('--expect-queue', help='Queue name the contact must end up in')
-    p.add_argument('--expect-ended', action='store_true', help='Flow must disconnect the chat')
-    p.add_argument('--code-table', help='DynamoDB table holding verification codes (for @code turns)')
-    p.add_argument('--code-key', default='CustomerID', help='Partition key name in --code-table')
-    p.add_argument('--code-field', default='Code', help='Attribute holding the code in --code-table')
-    a = p.parse_args()
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--instance', required=True, help='Connect instance ID')
+    parser.add_argument('--region', default=None, help='AWS Region (default: your AWS config)')
+    parser.add_argument('--flow', required=True, help='Contact flow ID')
+    parser.add_argument('--say', action='append', default=[],
+                        help='Customer turn, in order (repeatable). "@code:<key>" reads a code from --code-table')
+    parser.add_argument('--attr', action='append', default=[], help='Contact attribute key=value to start with')
+    parser.add_argument('--first-wait', type=float, default=25, help='Seconds to wait for the greeting')
+    parser.add_argument('--turn-wait', type=float, default=40, help='Max seconds to wait per reply')
+    parser.add_argument('--settle', type=float, default=4, help='Quiet seconds that end a reply')
+    parser.add_argument('--expect-reply', action='append', default=[], help='Substring expected in some reply')
+    parser.add_argument('--forbid-reply', action='append', default=[], help='Substring that must not appear')
+    parser.add_argument('--expect-attr', action='append', default=[],
+                        help='key=value on contact or segment attributes')
+    parser.add_argument('--expect-queue', help='Queue name the contact must end up in')
+    parser.add_argument('--expect-ended', action='store_true', help='Flow must disconnect the chat')
+    parser.add_argument('--code-table', help='DynamoDB table holding verification codes (for @code turns)')
+    parser.add_argument('--code-key', default='CustomerID', help='Partition key name in --code-table')
+    parser.add_argument('--code-field', default='Code', help='Attribute holding the code in --code-table')
+    return parser.parse_args()
 
-    session = boto3.session.Session(region_name=a.region)
-    connect = session.client('connect')
-    part = session.client('connectparticipant')
 
-    attrs = dict(kv.split('=', 1) for kv in a.attr)
-    start = connect.start_chat_contact(
-        InstanceId=a.instance, ContactFlowId=a.flow, Attributes=attrs,
-        ParticipantDetails={'DisplayName': 'Test customer'}, SupportedMessagingContentTypes=['text/plain'])
-    contact_id = start['ContactId']
-    conn = part.create_participant_connection(
-        ParticipantToken=start['ParticipantToken'], Type=['WEBSOCKET', 'CONNECTION_CREDENTIALS'])
-    token = conn['ConnectionCredentials']['ConnectionToken']
-    ws = websocket.create_connection(conn['Websocket']['Url'])
-    ws.send(json.dumps({'topic': 'aws/subscribe', 'content': {'topics': ['aws/chat']}}))
-    ws.settimeout(1)
-    print(f'contact {contact_id}')
+class ChatTest:
+    """One chat contact: start, converse, read the outcome, always clean up."""
 
-    replies, ended = [], False
+    def __init__(self, args):
+        self.args = args
+        self.session = boto3.session.Session(region_name=args.region)
+        self.connect = self.session.client('connect')
+        self.participant = self.session.client('connectparticipant')
+        self.contact_id = None
+        self.socket = None
+        self.token = None
+        self.replies = []
+        self.ended = False
+        self.failures = []
 
-    def listen(max_wait):
-        nonlocal ended
-        deadline, last = time.time() + max_wait, None
+    def start(self):
+        attributes = dict(kv.split('=', 1) for kv in self.args.attr)
+        started = self.connect.start_chat_contact(
+            InstanceId=self.args.instance, ContactFlowId=self.args.flow, Attributes=attributes,
+            ParticipantDetails={'DisplayName': 'Test customer'}, SupportedMessagingContentTypes=['text/plain'])
+        self.contact_id = started['ContactId']
+        print(f'contact {self.contact_id}')
+        connection = self.participant.create_participant_connection(
+            ParticipantToken=started['ParticipantToken'], Type=['WEBSOCKET', 'CONNECTION_CREDENTIALS'])
+        self.token = connection['ConnectionCredentials']['ConnectionToken']
+        self.socket = websocket.create_connection(connection['Websocket']['Url'])
+        self.socket.send(json.dumps({'topic': 'aws/subscribe', 'content': {'topics': ['aws/chat']}}))
+        self.socket.settimeout(1)
+
+    def listen(self, max_wait):
+        deadline, last_reply = time.time() + max_wait, None
         while time.time() < deadline:
-            if last and time.time() - last > a.settle:
+            if last_reply and time.time() - last_reply > self.args.settle:
                 return
             try:
-                msg = json.loads(ws.recv())
-            except Exception:
+                raw = self.socket.recv()
+            except websocket.WebSocketTimeoutException:
+                continue  # expected: no message in the last second
+            try:
+                message = json.loads(raw)
+                item = json.loads(message['content']) if message.get('topic') == 'aws/chat' else None
+            except (json.JSONDecodeError, KeyError, TypeError) as error:
+                print(f'(ignored unreadable websocket message: {type(error).__name__})')
                 continue
-            if msg.get('topic') != 'aws/chat':
+            if item is None:
                 continue
-            item = json.loads(msg['content'])
-            ctype = item.get('ContentType', '')
-            if 'chatended' in ctype:
-                ended = True
+            content_type = item.get('ContentType', '')
+            if 'chatended' in content_type:
+                self.ended = True
                 print('== chat ended by the flow')
                 return
-            if ctype.startswith(EVENT_PREFIX) or item.get('ParticipantRole') == 'CUSTOMER':
+            if content_type.startswith(EVENT_PREFIX) or item.get('ParticipantRole') == 'CUSTOMER':
                 continue
             if item.get('Type') in ('MESSAGE', 'ATTACHMENT'):
                 text = item.get('Content') or json.dumps(item.get('Attachments'))
                 who = item.get('DisplayName') or item.get('ParticipantRole')
                 print(f'BOT [{who}]: {text}')
-                replies.append(text)
-                last = time.time()
+                self.replies.append(text)
+                last_reply = time.time()
 
-    listen(a.first_wait)
-    for turn in a.say:
-        if ended:
-            break
-        if turn.startswith('@code:'):
-            if not a.code_table:
-                sys.exit('@code turns need --code-table')
-            key = turn.split(':', 1)[1]
-            item = session.client('dynamodb').get_item(
-                TableName=a.code_table, Key={a.code_key: {'S': key}}).get('Item', {})
-            turn = item.get(a.code_field, {}).get('S', '000000')
-        print(f'ME: {turn}')
-        try:
-            part.send_message(ConnectionToken=token, ContentType='text/plain', Content=turn)
-        except part.exceptions.AccessDeniedException:
-            print('(chat already ended, remaining turns skipped)')
-            ended = True
-            break
-        listen(a.turn_wait)
+    def read_code(self, key):
+        if not self.args.code_table:
+            raise ValueError('@code turns need --code-table')
+        item = self.session.client('dynamodb').get_item(
+            TableName=self.args.code_table, Key={self.args.code_key: {'S': key}}).get('Item', {})
+        return item.get(self.args.code_field, {}).get('S', '000000')
 
-    time.sleep(3)
-    c = connect.describe_contact(InstanceId=a.instance, ContactId=contact_id)['Contact']
-    queue_id = (c.get('QueueInfo') or {}).get('Id')
-    queue_name = None
-    if queue_id:
-        queue_name = connect.describe_queue(InstanceId=a.instance, QueueId=queue_id)['Queue']['Name']
-    contact_attrs = connect.get_contact_attributes(
-        InstanceId=a.instance, InitialContactId=contact_id).get('Attributes', {})
-    segment = {k: v.get('ValueString') for k, v in (c.get('SegmentAttributes') or {}).items()
-               if not k.startswith('connect:')}
-    # The chatended event is not always delivered before we stop listening: trust the contact record.
-    if c.get('DisconnectReason') == 'CONTACT_FLOW_DISCONNECT':
-        ended = True
-    print(f'queue: {queue_name} | disconnect: {c.get("DisconnectReason")}')
-    print(f'contact attributes: {json.dumps(contact_attrs, ensure_ascii=False)}')
-    print(f'segment attributes: {json.dumps(segment, ensure_ascii=False)}')
+    def converse(self):
+        self.listen(self.args.first_wait)
+        for turn in self.args.say:
+            if self.ended:
+                break
+            if turn.startswith('@code:'):
+                turn = self.read_code(turn.split(':', 1)[1])
+            print(f'ME: {turn}')
+            try:
+                self.participant.send_message(ConnectionToken=self.token, ContentType='text/plain', Content=turn)
+            except self.participant.exceptions.AccessDeniedException:
+                print('(chat already ended, remaining turns skipped)')
+                self.ended = True
+                break
+            self.listen(self.args.turn_wait)
 
-    if not ended:
-        try:
-            connect.stop_contact(InstanceId=a.instance, ContactId=contact_id)
-        except Exception:
-            pass
+    def check_outcome(self):
+        time.sleep(3)
+        args = self.args
+        contact = self.connect.describe_contact(InstanceId=args.instance, ContactId=self.contact_id)['Contact']
+        queue_id = (contact.get('QueueInfo') or {}).get('Id')
+        queue_name = None
+        if queue_id:
+            queue_name = self.connect.describe_queue(InstanceId=args.instance, QueueId=queue_id)['Queue']['Name']
+        contact_attributes = self.connect.get_contact_attributes(
+            InstanceId=args.instance, InitialContactId=self.contact_id).get('Attributes', {})
+        segment = {key: value.get('ValueString') for key, value in (contact.get('SegmentAttributes') or {}).items()
+                   if not key.startswith('connect:')}
+        # The chatended event is not always delivered before we stop listening: trust the contact record.
+        if contact.get('DisconnectReason') == 'CONTACT_FLOW_DISCONNECT':
+            self.ended = True
+        print(f'queue: {queue_name} | disconnect: {contact.get("DisconnectReason")}')
+        print(f'contact attributes: {json.dumps(contact_attributes, ensure_ascii=False)}')
+        print(f'segment attributes: {json.dumps(segment, ensure_ascii=False)}')
 
-    failures = []
-    joined = re.sub(ZERO_WIDTH, '', '\n'.join(replies)).lower()
-    failures += [f'reply missing "{s}"' for s in a.expect_reply if s.lower() not in joined]
-    failures += [f'reply contains forbidden "{s}"' for s in a.forbid_reply if s.lower() in joined]
-    for kv in a.expect_attr:
-        k, v = kv.split('=', 1)
-        got = contact_attrs.get(k, segment.get(k))
-        if got != v:
-            failures.append(f'attribute {k}={got!r}, expected {v!r}')
-    if a.expect_queue and queue_name != a.expect_queue:
-        failures.append(f'queue {queue_name!r}, expected {a.expect_queue!r}')
-    if a.expect_ended and not ended:
-        failures.append('chat was not ended by the flow')
-    if not replies:
-        failures.append('no reply at all (empty message, wrong flow, or voice-only block)')
+        joined = re.sub(ZERO_WIDTH, '', '\n'.join(self.replies)).lower()
+        self.failures += [f'reply missing "{s}"' for s in args.expect_reply if s.lower() not in joined]
+        self.failures += [f'reply contains forbidden "{s}"' for s in args.forbid_reply if s.lower() in joined]
+        for pair in args.expect_attr:
+            key, expected = pair.split('=', 1)
+            got = contact_attributes.get(key, segment.get(key))
+            if got != expected:
+                self.failures.append(f'attribute {key}={got!r}, expected {expected!r}')
+        if args.expect_queue and queue_name != args.expect_queue:
+            self.failures.append(f'queue {queue_name!r}, expected {args.expect_queue!r}')
+        if args.expect_ended and not self.ended:
+            self.failures.append('chat was not ended by the flow')
+        if not self.replies:
+            self.failures.append('no reply at all (empty message, wrong flow, or voice-only block)')
 
-    print('PASS' if not failures else 'FAIL\n  - ' + '\n  - '.join(failures))
-    sys.exit(1 if failures else 0)
+    def cleanup(self):
+        if self.socket is not None:
+            try:
+                self.socket.close()
+            except websocket.WebSocketException as error:
+                print(f'(websocket close failed: {type(error).__name__})')
+        if self.contact_id and not self.ended:
+            try:
+                self.connect.stop_contact(InstanceId=self.args.instance, ContactId=self.contact_id)
+            except self.connect.exceptions.ContactNotFoundException:
+                pass  # already ended on the service side
+            except AWS_ERRORS as error:
+                message = f'cleanup failed: contact {self.contact_id} may still be open ({type(error).__name__})'
+                print(message)
+                self.failures.append(message)
+
+
+def main():
+    test = ChatTest(parse_args())
+    try:
+        test.start()
+        test.converse()
+        test.check_outcome()
+    except AWS_ERRORS as error:
+        test.failures.append(f'AWS call failed: {error}')
+    except websocket.WebSocketException as error:
+        test.failures.append(f'websocket failed: {type(error).__name__}: {error}')
+    except ValueError as error:
+        test.failures.append(str(error))
+    finally:
+        test.cleanup()
+
+    print('PASS' if not test.failures else 'FAIL\n  - ' + '\n  - '.join(test.failures))
+    sys.exit(1 if test.failures else 0)
 
 
 if __name__ == '__main__':
