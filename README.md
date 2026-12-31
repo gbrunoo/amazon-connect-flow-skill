@@ -75,6 +75,25 @@ The skill tells the agent to ask before any write to a live environment, back up
 before changing it, generate JSON from scripts instead of hand-editing, keep secrets out of files
 and chat, and never put customer data in prompts or examples.
 
+## Known limitations
+
+- **Undocumented behavior can change.** Notes labelled `field-tested` or `unverified` (for example
+  the `dataRequest.toolName` field for MCP tools, the SDK schema patch, the Live Sync node not
+  running data requests) are not in the AWS documentation and can stop working without notice.
+  See [references/acxd-tools.md](references/acxd-tools.md) and [references/acxd-flows.md](references/acxd-flows.md).
+- **Versions.** The CX designer notes were tested with `amazon-connect-acxd-sdk` 0.1 to 0.5 between
+  October and December 2026. Newer SDK versions may model fields differently; re-check before relying on them.
+- **What cannot be tested headlessly.** Real voice calls (speech recognition, pronunciation,
+  barge-in, DTMF), agent workspace rendering of views and guides, and console-only settings need a
+  person. See [references/testing-and-debugging.md](references/testing-and-debugging.md#what-a-person-must-test).
+- **Scripts are test helpers, not production tools.** `connect_chat_test.py` starts real chat
+  contacts in the instance you point it at; `@code` turns assume codes are stored in DynamoDB keyed
+  by customer ID. `check_guide.py` checks structure only, not whether Connect accepts a view.
+- **The example guide is minimal.** One button, an in-memory fake backend, no authorization, no
+  infrastructure as code, no tests against a real instance.
+- **Not covered.** Lex bot design, Connect AI agent (self-service) prompt authoring, pricing,
+  quotas and Region availability: check the AWS documentation.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).
