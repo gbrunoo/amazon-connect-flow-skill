@@ -47,8 +47,24 @@ const schema = (s) => {
   };
 };
 
+// tools/list is paginated (MCP pagination; AgentCore gateways page by default):
+// follow nextCursor until the server stops returning one.
+async function listAllTools() {
+  const all = [];
+  const seen = new Set();
+  let cursor;
+  do {
+    const result = await rpc('tools/list', cursor ? { cursor } : {});
+    all.push(...(result.tools || []));
+    cursor = result.nextCursor;
+    if (cursor && seen.has(cursor)) throw new Error(`tools/list: cursor repeated (${cursor}), stopping`);
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  return all;
+}
+
 try {
-  const { tools = [] } = await rpc('tools/list');
+  const tools = await listAllTools();
   const list = tools
     .filter((t) => !t.name.startsWith('x_amz_')) // gateway built-in tools, if any
     .map((t) => ({
